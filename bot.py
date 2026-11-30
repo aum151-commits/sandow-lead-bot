@@ -4251,9 +4251,7 @@ def finalize_booking(chat_id, message_id, user, st):
         # Вопрос о здоровье снят с пути клиента 22.11.2026 — напоминание
         # менеджеру осталось: спросить самому при звонке.
         lines.append("<b>Уточнить при звонке:</b> спина, суставы, давление")
-    booking_attribution = _tg_attribution(user.get("id"))
-    if _has_evidence(booking_attribution):
-        lines.append(_escape_html(attribution_text(booking_attribution)[:1600]))
+    # Attribution remains in subscriber/journey storage and 1C, not staff cards.
 
     # Раздел 11 сценария (правка Ольги 29.09): ручной выбор тренера
     # координатором остаётся — но только как запасной путь, когда автоподбор
@@ -5296,9 +5294,7 @@ def send_lead(user, phone, goal, direction, source="", fmt=""):
         "Здоровье и время визита придут отдельным уточнением, как только "
         "клиент ответит."
     )
-    attribution = _tg_attribution(user.get("id"))
-    if _has_evidence(attribution):
-        text += "\n\n" + _escape_html(attribution_text(attribution)[:1600])
+    # Full attribution is retained by send_to_1c and the private journey record.
     text += send_to_1c(user, phone, goal, direction, source, fmt=fmt)
     r = send_to_orders(subject_chat_id=user.get("id"), text=text, parse_mode="HTML",
                         reply_markup=kb([[("Беру в работу", f"take:{user.get('id')}")]]))
@@ -7252,7 +7248,7 @@ def site_lead():
                         + f"Подарок: {подарок()}.")
     original_comment = str(data.get("comment") or data.get("comments") or "")[:1200]
     метки["Comment"] += ("\n\n" + original_comment if original_comment else "") + "\n\n" + attribution_note
-    text += "\n\n" + _escape_html(attribution_note[:1600])
+    # Detailed attribution is retained in 1C and lead events, not staff cards.
     if original_comment:
         text += "\n\n" + _escape_html(original_comment)
     text += send_to_1c(user, phone, "keep", "any", f"страница: {page}", метки)
@@ -7471,7 +7467,7 @@ def cron_tick(secret):
 </html>"""
 
 
-VERSION = "2026-11-27-v127-site-quarantine"
+VERSION = "2026-11-30-v128-brief-manager-cards"
 
 
 @app.route("/phone")
