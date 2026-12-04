@@ -1389,6 +1389,8 @@ def register_trainer(chat_id, user, name):
     все). Читаем-пишем без повтора при 409 — по той же логике, что и
     save_subscriber: коллизия маловероятна (регистрация разовая), а раз в
     несколько лет случившийся конфликт чинится повторным нажатием кнопки."""
+    if not работает_в_клубе(name):
+        return False
     data = gh_read_json(TRAINER_GH_PATH, default={}) or {}
     data[str(chat_id)] = {
         "name": name,
@@ -1406,7 +1408,8 @@ def step_trainer_register(chat_id, user):
                  "присылаю ваши окна на завтра — поправить можно и завтра, "
                  "и любой день недели.",
             reply_markup=kb([[("🗓 Мои окна на неделю", "tcal")]]))
-    buttons = [(name, f"trainer_pick:{i}") for i, name in enumerate(_TRAINERS)]
+    buttons = [(name, f"trainer_pick:{i}") for i, name in enumerate(_TRAINERS)
+               if работает_в_клубе(name)]
     grid = [buttons[i:i + 2] for i in range(0, len(buttons), 2)]
     api("sendMessage", chat_id=chat_id,
         text="Привет! Выберите своё имя из списка — один раз, дальше буду "
@@ -2577,6 +2580,9 @@ def visit_tick(now=None):
     первые, вторые, подняли = [], [], []
     отчёт24, отчёт3, передали, отказ = [], [], [], []
     for chat_id, з in данные.items():
+        # Hold retired-trainer bookings for a human decision; preserve history.
+        if з.get("trainer") and not работает_в_клубе(з["trainer"]):
+            continue
         визит = _visit_moment(з)
         if not визит or визит < now or з.get("declined"):
             continue
@@ -4396,6 +4402,8 @@ def подтвердить_автоподбор(chat_id, user, тренер, boo
     «Кто подтвердил» — автоподбор бота, и это честно: в группе видно, что
     запись поставлена не человеком.
     """
+    if not работает_в_клубе(тренер):
+        return False
     канал = chat_id if is_live_test(chat_id) else ORDERS_CHAT
     _ход_отдан(тренер)
     coordinator_confirm(канал, booking_mid, chat_id, {"first_name": "автоподбор"},
@@ -4605,9 +4613,13 @@ def coordinator_confirm(group_chat_id, message_id, target_chat_id, who,
     этого параметра экскурсия после перезапуска подтвердилась бы как
     тренировка и клиент услышал бы про паспорт и фитнес-эксперта.
     """
+    if trainer_name and not работает_в_клубе(trainer_name):
+        return False
     direct_restore(target_chat_id)
     with LOCK:
         st = STATE.get(target_chat_id, {})
+        if not trainer_name and st.get("trainer_name") and not работает_в_клубе(st["trainer_name"]):
+            return False
         fmt = st.get("fmt") or fmt or "training"
         time_pref = st.get("time_pref", "")
         name = st.get("client_name", "")
@@ -5523,7 +5535,9 @@ _VPT_RE = re.compile(r"\bВПТ\b", re.IGNORECASE)
 # тренировок и ему не приходили запросы про график и свободные окна.
 # Виктория Устинова — тоже ушла (Ольга, 02.11.2026: «её тоже отовсюду удали
 # сразу»).
-УШЛИ_ИЗ_КЛУБА = ("Кристина Девакова", "Александр Квасков", "Виктория Устинова")
+# Keep legacy callback positions; retirement must never erase booking history.
+РАНЕЕ_УШЛИ = ("Кристина Девакова", "Александр Квасков", "Виктория Устинова")
+УШЛИ_ИЗ_КЛУБА = (*РАНЕЕ_УШЛИ, "Дмитрий Анников")
 
 
 def работает_в_клубе(имя):
@@ -5539,7 +5553,9 @@ _TRAINERS = [
     "Денис Сандригайло", "Нина Ипатова", "Александр Квасков",
 ]
 _TRAINERS += [t.strip() for t in os.environ.get("TRAINERS", "").split(",") if t.strip()]
-_TRAINERS = [t for t in _TRAINERS if работает_в_клубе(t)]
+# Freeze the positions used by existing messages, leaving retired slots empty.
+_TRAINERS = [t for t in _TRAINERS if t not in РАНЕЕ_УШЛИ]
+_TRAINERS = [t if работает_в_клубе(t) else "" for t in _TRAINERS]
 
 # Менеджеры отдела продаж. Нужны, чтобы отличить продавца от тренера: в
 # одной строке бывают оба, а ещё случается, что оформлял один менеджер, а
@@ -6156,6 +6172,8 @@ def on_button(cq):
         if not (0 <= idx < len(_TRAINERS)):
             return
         name = _TRAINERS[idx]
+        if not работает_в_клубе(name):
+            return
         if data.startswith("trainer_pick:"):
             existing_data = gh_read_json(TRAINER_GH_PATH, default={}) or {}
             taken_by = next((cid for cid, rec in existing_data.items()
@@ -6527,12 +6545,16 @@ def on_button(cq):
         target, idx = int(target_s), int(idx_s)
         if not (0 <= idx < len(_TRAINERS)):
             return
+        if not работает_в_клубе(_TRAINERS[idx]):
+            return
         return coordinator_confirm(chat_id, mid, target, user, trainer_name=_TRAINERS[idx])
 
     if data.startswith("tstatus:"):
         _, target_s, status = data.split(":", 2)
         target = int(target_s)
-        trainer_name = trainer_name_for(chat_id) or "Тренер"
+        trainer_name = trainer_name_for(chat_id)
+        if not работает_в_клубе(trainer_name):
+            return
         label = {"ok": "связался(-лась), подтвердил(а) гостю время",
                   "moved": "перенёс(ла) встречу — уточните новое время"}.get(status, status)
         send_to_orders(subject_chat_id=target, parse_mode="HTML",
@@ -7467,7 +7489,7 @@ def cron_tick(secret):
 </html>"""
 
 
-VERSION = "2026-11-30-v128-brief-manager-cards"
+VERSION = "2026-12-04-v129-retire-annikov"
 
 
 @app.route("/phone")
@@ -7487,6 +7509,7 @@ def phone_page():
 def health():
     return jsonify(ok=True, bot="sandow-lead-bot", leads=len(LAST_LEAD),
                    version=VERSION, расписание=len(РАСПИСАНИЕ),
+                   анников_отключён=not работает_в_клубе("Дмитрий Анников"),
                    будильник=bool(CRON_SECRET and CRON_GH_TOKEN),
                    хранилище=GH_REPO,
                    # Флаги нужны сторожу: миграция 18.09.2026 перенесла на новый
@@ -7532,66 +7555,12 @@ def _self_ping():
 
 
 def _убрать_ушедших():
-    """Разовая уборка файлов данных от тренеров, которых больше нет в клубе.
+    """Preserve registrations, booked slots and staff history unchanged.
 
-    Зачем отдельно от фильтра в коде: в `trainer_subscribers.json` ушедший
-    тренер — это его chat_id, и по нему ему каждый вечер уходили окна и
-    напоминания, а его имя стояло в сводке координатору. Фильтр прячет это
-    от глаз, но запись остаётся живой. Здесь она удаляется по-настоящему.
-
-    Пишем через `gh_update_json`: он ведёт и российский бакет, и копию в
-    репозитории — руками отсюда до бакета не дотянуться (ключей в проекте
-    нет). Уборка идемпотентна: нет ушедших — нет и записи.
+    Existing read, send and assignment guards disable retired trainers.
+    Startup cleanup must never delete historical records.
     """
-    try:
-        состав = gh_read_json(TRAINER_GH_PATH, default={}) or {}
-        есть_в_составе = [k for k, r in состав.items()
-                          if not работает_в_клубе((r or {}).get("name"))]
-        if есть_в_составе:
-            имена = [состав[k].get("name") for k in есть_в_составе]
-
-            def _из_состава(d):
-                for k in list(d):
-                    if not работает_в_клубе((d.get(k) or {}).get("name")):
-                        d.pop(k, None)
-
-            gh_update_json(TRAINER_GH_PATH, _из_состава,
-                           f"тренеры: убраны ушедшие из клуба ({', '.join(имена)})")
-            print(f"[состав] убраны ушедшие: {', '.join(имена)}", flush=True)
-
-        окна = gh_read_json(TRAINER_SLOTS_PATH, default={}) or {}
-        найдено = {n for день in (окна.get("days") or {}).values()
-                   for n in (день or {}) if not работает_в_клубе(n)}
-        if найдено:
-            def _из_окон(d):
-                for день in ((d or {}).get("days") or {}).values():
-                    for имя in [n for n in (день or {}) if not работает_в_клубе(n)]:
-                        день.pop(имя, None)
-
-            gh_update_json(TRAINER_SLOTS_PATH, _из_окон,
-                           f"окна: убраны ушедшие из клуба ({', '.join(sorted(найдено))})")
-            print(f"[состав] окна ушедших убраны: {', '.join(sorted(найдено))}", flush=True)
-
-        # Третье место — список состава, по которому разбираются отметки в чате
-        # продаж. Его ведёт облачная сверка `sync_staff.py`, и она устроена
-        # намеренно осторожно: имя, пропавшее с сайта, она показывает в письме,
-        # но из списка НЕ убирает (переверстали блок — и половина состава
-        # исчезла бы молча). Из-за этого ушедший тренер оставался в списке
-        # навсегда и каждую неделю попадал в письмо как «пропал с сайта».
-        # Здесь убираем его поимённо: для ушедших осторожность не нужна.
-        состав_отметок = gh_read_json(STAFF_PATH, default={}) or {}
-        лишние = [t for t in (состав_отметок.get("тренеры") or [])
-                  if not работает_в_клубе(t)]
-        if лишние:
-            def _из_состава_отметок(d):
-                d["тренеры"] = [t for t in (d.get("тренеры") or [])
-                                if работает_в_клубе(t)]
-
-            gh_update_json(STAFF_PATH, _из_состава_отметок,
-                           f"состав: убраны ушедшие из клуба ({', '.join(лишние)})")
-            print(f"[состав] из списка отметок убраны: {', '.join(лишние)}", flush=True)
-    except Exception as exc:                      # уборка не должна ронять старт
-        print(f"[состав] уборка ушедших: {exc}", flush=True)
+    return None
 
 
 def _старт_данных():
