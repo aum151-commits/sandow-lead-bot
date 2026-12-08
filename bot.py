@@ -3280,9 +3280,13 @@ def step_gate(chat_id, name, theme=None):
         "парковка — машину есть где оставить.\n\n"
         "🎄 Выберите лучший подарок к Новому году для себя: три персональные "
         "тренировки, скидку до 40% или сертификат на 5 000 рублей.",
-        [[("Выбрать 3 персональные тренировки 💪", "gift:training")],
-         [("Получить скидку до 40% 🎁", "gift:discount")],
-         [("Выбрать сертификат на 5 000 рублей 😃", "gift:certificate")],
+        # 06.12.2026, правка Ольги: подписи кнопок короче. Длинные надписи
+        # Телеграм обрезает на телефоне — она не видела ни конца фразы, ни
+        # смайлика. Полные названия подарков остаются в тексте сообщения выше,
+        # поэтому кнопка может называть подарок коротко.
+        [[("3 тренировки 💪", "gift:training")],
+         [("Скидка до 40% 🎁", "gift:discount")],
+         [("Сертификат 5 000 ₽ 😃", "gift:certificate")],
          [("Уже занимаюсь 🏆", "seg:member")]])
 
 ОФФЕР_ТЕКСТ = ("<b>🎄 Какой подарок заберёте?</b>\n\n"
@@ -3357,13 +3361,50 @@ def direct_goal(chat_id, message_id=None):
         "Что для вас сейчас главное? По ответу подберём тренера, который работает с такими задачами.",
         rows, message_id)
 
-def direct_direction(chat_id, message_id=None):
+def direct_direction(chat_id, message_id=None, text=None):
     with LOCK:
         STATE.setdefault(chat_id, {})["direct_stage"] = "direction"
     direct_save(chat_id, "direction_shown")
-    return direct_message(chat_id, "Где хотите попробовать?",
+    return direct_message(chat_id, text or "Где хотите попробовать?",
         [[("Тренажёрный зал", "drd:gym")], [("Бокс и кикбоксинг", "drd:fight")],
-         [("Пока не решил — помогите выбрать", "drd:any")]], message_id)
+         [("Пока выбираю — подскажите", "drd:any")]], message_id)
+
+
+def шаг_по_подарку(chat_id, message_id=None):
+    """Что показывать после номера — зависит от выбранного подарка.
+
+    06.12.2026, замечание Ольги: после скидки и сертификата бот спрашивал
+    «что для вас главное — подберём тренера, который с этим работает».
+    Для скидки и сертификата это не к месту: тренера подбирают под цель,
+    а человек пришёл за скидкой на абонемент.
+
+    Уточнение Ольги того же дня: сертификат — это не «деньги на что угодно»,
+    а гостевое посещение и персональная тренировка, и рассказывать об этом
+    должен человек по телефону. Поэтому бот по этим двум подаркам ничего
+    больше не спрашивает: закрывает путь и обещает звонок в ближайшее время.
+    Выбор времени звонка нарочно не предлагаем — менеджеры могут быть заняты,
+    и обещание «позвоним в 19:00» окажется невыполненным.
+    """
+    подарок = STATE.get(chat_id, {}).get("подарок", "")
+    if подарок == ПОДАРКИ["discount"]:
+        return _подарок_за_нами(chat_id,
+            "<b>🎁 Скидка за вами!</b>\n\n"
+            "Свяжемся с вами в ближайшее время — расскажем, какие условия "
+            "и на что действует скидка.")
+    if подарок == ПОДАРКИ["certificate"]:
+        return _подарок_за_нами(chat_id,
+            "<b>🎁 Сертификат за вами!</b>\n\n"
+            "Свяжемся с вами в ближайшее время — расскажем, что в него входит "
+            "и как его получить.")
+    return direct_goal(chat_id, message_id)
+
+
+def _подарок_за_нами(chat_id, текст):
+    """Закрывает путь по скидке и сертификату: подарок закреплён, ждите звонка."""
+    with LOCK:
+        STATE.setdefault(chat_id, {})["direct_stage"] = "closing"
+    direct_save(chat_id, "closing")
+    return api("sendMessage", chat_id=chat_id, parse_mode="HTML", text=текст)
 
 def direct_interests(chat_id, message_id=None):
     with LOCK:
@@ -3392,7 +3433,7 @@ def step_dir_after_phone(chat_id, fmt="training"):
     if not st.get("direct_flow"):
         return _legacy_step_dir_after_phone(chat_id, fmt)
     if st.get("direct_selected_format"):
-        return direct_interests(chat_id) if fmt == "tour" else direct_goal(chat_id)
+        return direct_interests(chat_id) if fmt == "tour" else шаг_по_подарку(chat_id)
     # 22.11.2026: на втором экране обе кнопки сразу отправляют номер, поэтому
     # формат к этому моменту не выбран. Вопрос «с чего начнём?» не задаём —
     # считаем тренировкой (формат записываем, иначе выбор дня не примется), а
@@ -3400,7 +3441,7 @@ def step_dir_after_phone(chat_id, fmt="training"):
     fmt = fmt or "training"
     with LOCK:
         STATE.setdefault(chat_id, {}).update(fmt=fmt, direct_selected_format=True)
-    return direct_interests(chat_id) if fmt == "tour" else direct_goal(chat_id)
+    return direct_interests(chat_id) if fmt == "tour" else шаг_по_подарку(chat_id)
 
 
 def direct_button(chat_id, mid, user, data):
@@ -3437,7 +3478,7 @@ def direct_button(chat_id, mid, user, data):
             if уже_просили:
                 return
             return спросить_номер(chat_id)
-        return direct_interests(chat_id, mid) if st["fmt"] == "tour" else direct_goal(chat_id, mid)
+        return direct_interests(chat_id, mid) if st["fmt"] == "tour" else шаг_по_подарку(chat_id, mid)
     if data == "dr:resume":
         stage = st.get("direct_stage")
         if not st.get("phone"):
@@ -4259,6 +4300,13 @@ def finalize_booking(chat_id, message_id, user, st):
     ]
     if st.get("подарок"):
         lines.append(f"<b>Подарок:</b> {st['подарок']}")
+        # 06.12.2026, уточнение Ольги: «сертификат» — это не деньги, а гостевое
+        # посещение и одна персональная тренировка, и объясняет это менеджер по
+        # телефону. Значит менеджер должен видеть состав подарка в карточке,
+        # иначе начнёт импровизировать.
+        if st["подарок"] == ПОДАРКИ["certificate"]:
+            lines.append("<b>В сертификате:</b> гостевое посещение и одна "
+                         "персональная тренировка — рассказать при звонке")
     if health:
         lines.append(f"<b>Уточнить при звонке:</b> {health}")
     elif fmt == "training":
@@ -7083,6 +7131,12 @@ def finish(chat_id, user, phone):
         }
     if STATE.get(chat_id, {}).get("direct_flow"):
         direct_save(chat_id, "phone")
+        # 06.12.2026, замечание Ольги: под полем ввода оставалась кнопка
+        # «Оставить номер» уже ПОСЛЕ того, как номер принят, — человек видел
+        # просьбу оставить номер дважды. Телеграм убирает клавиатуру только
+        # вместе с сообщением, поэтому здесь короткое подтверждение и снятие.
+        api("sendMessage", chat_id=chat_id, text="Номер записал ✅",
+            reply_markup={"remove_keyboard": True})
     else:
         schedule_dropoff_watch(chat_id)
     step_dir_after_phone(chat_id, fmt)
@@ -7301,16 +7355,34 @@ def site_lead():
     name = (data.get("name") or "").strip()[:60]
     when = datetime.now(MSK).strftime("%d.%m в %H:%M")
 
-    text = (
-        "🌐 <b>ЗАЯВКА С САЙТА</b>\n\n"
-        f"<b>Имя:</b> {_escape_html(name or 'не указано')}\n"
-        f"<b>Телефон:</b> <code>{phone}</code>\n\n"
-        f"<b>Подарок:</b> {подарок()}\n"
-        f"<b>Страница:</b> {_escape_html(page or 'не указана')}\n\n"
-        # Раньше здесь всегда стояло «Форма на статье» — для заявки с
-        # главной страницы это неправда и сбивает менеджера с толку.
-        f"{'Форма на сайте' if data.get('formid') or data.get('formname') else 'Форма на статье'} · {when}"
-    )
+    # Заявка тренера по программе «Тренерский хаб» — это не клиент клуба,
+    # и карточка не должна выглядеть как обычная заявка с сайта: менеджер
+    # должен с первого взгляда понять, откуда она и о чём говорить.
+    # Приходит из бота @SandowBazaBot и с формы на странице аренды зала.
+    тренерская = str(data.get("formid") or "").startswith("sandow_baza")
+    источник_тренера = (str(data.get("formname") or "Тренерский хаб")).strip()[:80]
+
+    if тренерская:
+        text = (
+            "🏋️ <b>ТРЕНЕРСКИЙ ХАБ — заявка тренера</b>\n"
+            "<i>Не клиент клуба: хочет тренировать своих клиентов в зале</i>\n\n"
+            f"<b>Имя:</b> {_escape_html(name or 'не указано')}\n"
+            f"<b>Телефон:</b> <code>{phone}</code>\n\n"
+            f"<b>Источник:</b> {_escape_html(источник_тренера)}\n"
+            f"<b>Страница:</b> {_escape_html(page or 'не указана')}\n\n"
+            f"{when}"
+        )
+    else:
+        text = (
+            "🌐 <b>ЗАЯВКА С САЙТА</b>\n\n"
+            f"<b>Имя:</b> {_escape_html(name or 'не указано')}\n"
+            f"<b>Телефон:</b> <code>{phone}</code>\n\n"
+            f"<b>Подарок:</b> {подарок()}\n"
+            f"<b>Страница:</b> {_escape_html(page or 'не указана')}\n\n"
+            # Раньше здесь всегда стояло «Форма на статье» — для заявки с
+            # главной страницы это неправда и сбивает менеджера с толку.
+            f"{'Форма на сайте' if data.get('formid') or data.get('formname') else 'Форма на статье'} · {when}"
+        )
     user = {"id": f"site-{digits[-10:]}", "first_name": name or "Гость с сайта"}
     # Метки источника берём те, что пришли с формой: у заявок с сайта
     # это yandex/maps и прочее — они должны доехать до 1С как есть.
@@ -7325,9 +7397,16 @@ def site_lead():
     # Комментарий в карточке 1С тоже не должен врать про Telegram-бота:
     # менеджер по нему понимает, откуда человек и о чём с ним говорить.
     метки["formid"] = метки.get("formid") or "sandow_site_form"
-    метки["Comment"] = ("Заявка с сайта. "
-                        + (f"Страница: {page}. " if page else "")
-                        + f"Подарок: {подарок()}.")
+    if тренерская:
+        # В карточке 1С тоже должно быть видно, что это тренер, а не клиент.
+        метки["Comment"] = ("Заявка тренера — программа «Тренерский хаб». "
+                            "Не клиент клуба. "
+                            + (f"Источник: {источник_тренера}. ")
+                            + (f"Страница: {page}. " if page else ""))
+    else:
+        метки["Comment"] = ("Заявка с сайта. "
+                            + (f"Страница: {page}. " if page else "")
+                            + f"Подарок: {подарок()}.")
     original_comment = str(data.get("comment") or data.get("comments") or "")[:1200]
     метки["Comment"] += ("\n\n" + original_comment if original_comment else "") + "\n\n" + attribution_note
     # Detailed attribution is retained in 1C and lead events, not staff cards.
@@ -7549,7 +7628,7 @@ def cron_tick(secret):
 </html>"""
 
 
-VERSION = "2026-12-06-v136-gift-two-taps"
+VERSION = "2026-12-08-v137-trener-v-chat-op"
 
 
 @app.route("/phone")
